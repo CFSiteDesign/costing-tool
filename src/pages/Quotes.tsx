@@ -19,7 +19,8 @@ interface QuoteRow {
 }
 
 const STATUS_COLORS: Record<string, string> = {
-  draft: "--st-pending", sent: "--st-signature", accepted: "--st-active", cancelled: "--st-remove",
+  draft: "--st-pending", sent: "--st-signature", accepted: "--st-active", confirmed: "--st-confirmed", paid: "--st-paid",
+  cancelled: "--st-remove",
 };
 
 export default function Quotes() {

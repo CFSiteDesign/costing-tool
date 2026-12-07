@@ -106,8 +106,40 @@ const QUOTES: Row[] = [
   { id: "d0000000-0000-4000-8000-000000000002", reference: "Q-2026-030", title: "Island hop, April", status: "draft", pax_count: 8, created_at: "2026-09-25T10:00:00Z",
     customers: { contact_name: "Lee Park", company_name: null, country: "Korea" }, quote_versions: [] },
   { id: "d0000000-0000-4000-8000-000000000003", reference: "Q-2026-027", title: "Uni society trip", status: "accepted", pax_count: 22, created_at: "2026-09-12T10:00:00Z",
+    accepted_version_id: "e0000000-0000-4000-8000-000000000001", customer_id: null, discount_pct: null, discount_amount_usd: null, booking_notes: null,
     customers: { contact_name: "Robin Hart", company_name: "Student Union", country: "UK" }, quote_versions: [{ version_no: 1, total_usd: 11950 }] },
 ];
+
+// B2B drop 1 (Dec 2026): the accepted uni trip has days, lines and a frozen version, for the room block request page.
+const UNI = "d0000000-0000-4000-8000-000000000003";
+const UNI_DAYS: Row[] = [
+  { id: "f0000000-0000-4000-8000-000000000001", quote_id: UNI, day_no: 1, date: "2027-03-31", location_id: LOCATIONS[0].id, notes: null },
+  { id: "f0000000-0000-4000-8000-000000000002", quote_id: UNI, day_no: 2, date: "2027-04-01", location_id: LOCATIONS[0].id, notes: null },
+  { id: "f0000000-0000-4000-8000-000000000003", quote_id: UNI, day_no: 3, date: "2027-04-02", location_id: LOCATIONS[1].id, notes: null },
+  { id: "f0000000-0000-4000-8000-000000000004", quote_id: UNI, day_no: 4, date: "2027-04-03", location_id: LOCATIONS[1].id, notes: null },
+];
+const uniLine = (n: number, day: number, o: Row): Row => ({
+  id: `c0000000-0000-4000-8000-${String(n).padStart(12, "0")}`, quote_id: UNI, day_id: UNI_DAYS[day - 1].id, sort_order: n,
+  source_product_id: null, description: null, notes: null, starts_at: null, ends_at: null, duration_minutes: null, room_type_id: null,
+  season: null, qty: 1, per_person: true, pax: null, discount_pct: null, discount_amount_usd: null, is_comp: false,
+  line_total_usd: 0, adjustment_note: null, revenue_line: null, created_at: "2026-09-12T10:00:00Z", ...o,
+});
+const UNI_LINES: Row[] = [
+  uniLine(1, 1, { kind: "accommodation", title: "Dorm - High season", room_type_name: "Dorm", unit_price_usd: 12 }),
+  uniLine(2, 1, { kind: "experience", title: "Sunrise Temple Tour", unit_price_usd: 18 }),
+  uniLine(3, 2, { kind: "accommodation", title: "Dorm - High season", room_type_name: "Dorm", unit_price_usd: 12 }),
+  uniLine(4, 2, { kind: "custom", title: "Welcome dinner package", unit_price_usd: 15 }),
+  uniLine(5, 3, { kind: "transport", title: "Bus to Phuket", unit_price_usd: 400, per_person: false }),
+  uniLine(6, 3, { kind: "accommodation", title: "Shared Dorm + Breakfast", room_type_name: "Dorm", unit_price_usd: 14 }),
+  uniLine(7, 3, { kind: "accommodation", title: "Private - High season", room_type_name: "Private", unit_price_usd: 40, pax: 1, is_comp: true }),
+  uniLine(8, 4, { kind: "accommodation", title: "Shared Dorm + Breakfast", room_type_name: "Dorm", unit_price_usd: 14 }),
+  uniLine(9, 4, { kind: "custom", title: "Boat party drinks", unit_price_usd: 10, revenue_line: "fnb" }),
+];
+const UNI_VERSION: Row = {
+  id: "e0000000-0000-4000-8000-000000000001", quote_id: UNI, version_no: 1, pax_count: 22, total_usd: 2490, per_person_usd: 113.18,
+  created_at: "2026-09-20T10:00:00Z", sent_at: "2026-09-20T11:00:00Z", share_slug: "harness-uni-1",
+  days: UNI_DAYS.map((d, i) => ({ ...d, location_name: LOCATIONS[i < 2 ? 0 : 1].name })), lines: UNI_LINES,
+};
 
 function audit(): Row[] {
   return LOCATIONS.flatMap((l, li) => [
@@ -136,6 +168,13 @@ function tables(persona: HarnessPersona): Record<string, Row[] | Row> {
     global_events: GLOBAL_EVENTS,
     global_event_responses: responses(persona),
     quotes: QUOTES,
+    quote_days: UNI_DAYS,
+    quote_lines: UNI_LINES,
+    quote_versions: [UNI_VERSION],
+    quote_status_events: [{ quote_id: UNI, to_status: "accepted", changed_at: "2026-09-21T09:00:00Z", changed_by: "harness-ho" }],
+    room_blocks: [],
+    booking_requests: [],
+    quote_itineraries: [],
     audit_log: audit(),
     profiles: [{ id: "harness-gm", full_name: "Sam Taylor", mimo_met_at: null }, { id: "harness-ho", full_name: "Jo Rivers", mimo_met_at: null }],
     fx_rates: Object.entries(FX).map(([code, units]) => ({ code, units_per_usd: units, manual_override: null, as_of: today, source: "api" })),
@@ -207,6 +246,7 @@ export function mockResponse(url: URL, method: string, headers: Headers, persona
   if (path === "/rest/v1/rpc/website_status") return json({ pending: 1, last_done_at: null, last_done_by: null });   // product page (024)
   if (path === "/rest/v1/rpc/lineup_week") return json(lineupBundle(persona, false));   // weekly lineup (035)
   if (path === "/rest/v1/rpc/lineup_set_key") return json({});
+  if (path === "/rest/v1/rpc/b2b_defaults") return json({ to: "reservations@harness.local", cc: "" });   // room block request (042)
   if (path === "/functions/v1/lineup") return json({ ok: true, bundle: lineupBundle(persona, true) });
   if (path.startsWith("/rest/v1/rpc/")) return json(null);
   if (path.startsWith("/rest/v1/")) {

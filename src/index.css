@@ -50,6 +50,8 @@
     --st-pending: 30 90% 37%;
     --st-paused: 21 90% 41%;
     --st-remove: 0 74% 41%;
+    --st-confirmed: 221 70% 42%;
+    --st-paid: 265 52% 45%;
   }
   * { @apply border-border; }
   body { @apply bg-background text-foreground antialiased; font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif; }

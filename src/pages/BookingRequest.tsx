@@ -315,7 +315,7 @@ export default function BookingRequest() {
 
   if (isLoading || !data) return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
   const { q, v, saved } = data;
-  if (q.status !== "accepted" || !v) {
+  if (!["accepted", "confirmed", "paid"].includes(q.status) || !v) {
     return (
       <div className="p-6 space-y-3 max-w-lg">
         <h1 className="text-xl font-semibold">Booking request</h1>

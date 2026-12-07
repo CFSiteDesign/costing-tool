@@ -84,6 +84,7 @@ export interface QuoteLine {
   discount_pct: number | null;
   discount_amount_usd: number | null;
   is_comp: boolean;
+  revenue_line: "beds" | "fnb" | "tours" | null;   // custom items only (B2B, Dec 2026)
   line_total_usd: number;
   adjustment_note: string | null;
   created_at: string;
@@ -94,7 +95,7 @@ export interface Quote {
   reference: string;
   customer_id: string | null;
   title: string;
-  status: "draft" | "sent" | "accepted" | "cancelled";
+  status: "draft" | "sent" | "accepted" | "confirmed" | "paid" | "cancelled";
   owner_id: string | null;
   pax_count: number;
   created_at: string;

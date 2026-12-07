@@ -3,7 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
-import { computeTotals, lineTotal, type PricedLine } from "@/pricing/engine";
+import { computeTotals, lineTotal, REVENUE_LABEL, type PricedLine, type RevenueLine } from "@/pricing/engine";
 import { usd, shortTime, timeAgo } from "@/lib/format";
 import type { Location, Product, QuoteLine, RoomType, SeasonTier } from "@/lib/types";
 import { CATEGORY_LABELS } from "@/lib/types";
@@ -21,7 +21,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { Plus, Trash2, Percent, Copy, ExternalLink, FileText, GripVertical, Clock, CopyPlus, LogOut, AlertTriangle, Sparkles, ClipboardList, Check } from "lucide-react";
+import { Plus, Trash2, Percent, Copy, ExternalLink, FileText, GripVertical, Clock, CopyPlus, LogOut, AlertTriangle, Sparkles, ClipboardList, Check, BedDouble } from "lucide-react";
 import { appUrl } from "@/lib/paths";
 
 type Day = { id: string; day_no: number; date: string | null; location_id: string | null; notes: string | null };
@@ -45,8 +45,12 @@ const asPriced = (l: QuoteLine): PricedLine => ({
   kind: l.kind, qty: Number(l.qty), unit_price_usd: Number(l.unit_price_usd),
   per_person: l.per_person, pax: l.pax, discount_pct: l.discount_pct == null ? null : Number(l.discount_pct),
   discount_amount_usd: l.discount_amount_usd == null ? null : Number(l.discount_amount_usd),
-  is_comp: l.is_comp, room_type_id: l.room_type_id,
+  is_comp: l.is_comp, room_type_id: l.room_type_id, revenue_line: l.revenue_line ?? null,
 });
+
+/** Statuses that come after the partner said yes: all of them need the accepted version (B2B process, Dec 2026). */
+const OPEN_STATUSES = ["accepted", "confirmed", "paid"];
+const STATUS_LABEL: Record<string, string> = { draft: "Draft", sent: "Sent", accepted: "Accepted", confirmed: "Confirmed", paid: "Paid", cancelled: "Cancelled" };
 
 export default function QuoteBuilder() {
   const { id } = useParams<{ id: string }>();
@@ -66,6 +70,25 @@ export default function QuoteBuilder() {
         .select("*, customers(*)").eq("id", id!).single();
       if (error) throw error;
       return data;
+    },
+  });
+  // the fuller booking request (Oct 2026) stays reachable for the quotes that already have one
+  const { data: hasBookingRequest } = useQuery({
+    queryKey: ["quote-booking-exists", id],
+    queryFn: async () => {
+      const { count } = await supabase.from("booking_requests").select("id", { count: "exact", head: true }).eq("quote_id", id!);
+      return (count ?? 0) > 0;
+    },
+  });
+  const { data: statusLog } = useQuery({
+    queryKey: ["quote-status-log", id],
+    queryFn: async () => {
+      const { data } = await supabase.from("quote_status_events").select("to_status, changed_at, changed_by")
+        .eq("quote_id", id!).order("changed_at", { ascending: false }).limit(4);
+      const ids = [...new Set((data ?? []).map((e) => e.changed_by).filter(Boolean))] as string[];
+      const { data: people } = ids.length ? await supabase.from("profiles").select("id, full_name").in("id", ids) : { data: [] };
+      const name = (uid: string | null) => people?.find((p) => p.id === uid)?.full_name ?? "someone";
+      return (data ?? []).map((e) => `${STATUS_LABEL[e.to_status] ?? e.to_status} ${new Date(e.changed_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })} by ${name(e.changed_by)}`);
     },
   });
   const { data: days } = useQuery({
@@ -145,17 +168,25 @@ export default function QuoteBuilder() {
     if (error) toast.error(error.message); else invalidate();
   };
 
-  /** Draft / Sent / Accepted / Cancelled. Accepted needs a frozen version: the booking request is built from it. */
+  /** Draft / Sent / Accepted / Confirmed / Paid / Cancelled. Accepted needs a frozen version: the room block request
+   *  is built from it, and Confirmed and Paid come after it. Every change is logged by a database trigger. */
   const setStatus = async (status: string, versionId?: string) => {
+    const logChanged = () => qc.invalidateQueries({ queryKey: ["quote-status-log", id] });
     if (status === "accepted") {
       const v = versionId ?? quote?.accepted_version_id ?? versions?.[0]?.id;
       if (!v) { toast.error("Generate an agreement version first, then mark it accepted"); return; }
       await patchQuote({ status, accepted_version_id: v });
+      logChanged();
       const n = versions?.find((x) => x.id === v)?.version_no;
-      toast.success(`Accepted${n ? `: v${n}` : ""}. The booking request is ready to make.`);
+      toast.success(`Accepted${n ? `: v${n}` : ""}. Next, send the room block request to Reservations.`,
+        { action: { label: "Open it", onClick: () => nav(`/quotes/${id}/rooms`) } });
       return;
     }
+    if ((status === "confirmed" || status === "paid") && !quote?.accepted_version_id) {
+      toast.error("Mark the version the partner agreed to as accepted first (Versions > Mark accepted)"); return;
+    }
     await patchQuote({ status });
+    logChanged();
   };
 
   const addDay = async () => {
@@ -361,6 +392,18 @@ export default function QuoteBuilder() {
               <p className="text-[11px] text-muted-foreground">Internal only — timings are not shown on the client quote.</p>
             </PopoverContent>
           </Popover>
+          {l.kind === "custom" && (
+            <Select value={l.revenue_line ?? ""} onValueChange={(v) => patchLine(l.id, { revenue_line: v as RevenueLine })}>
+              <SelectTrigger aria-label={`Revenue line for ${l.title}`}
+                className={cn("h-5 w-auto gap-1 border-0 bg-transparent px-1 text-[11px] shadow-none hover:bg-secondary focus:ring-0",
+                  !l.revenue_line && "text-[hsl(var(--st-pending))]")}>
+                <SelectValue placeholder="pick a revenue line" />
+              </SelectTrigger>
+              <SelectContent>
+                {(Object.keys(REVENUE_LABEL) as RevenueLine[]).map((k) => <SelectItem key={k} value={k} className="text-xs">{REVENUE_LABEL[k]}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          )}
           {l.is_comp && <span className="text-[hsl(var(--st-active))]">comped</span>}
           {!l.is_comp && l.discount_pct ? <span>−{l.discount_pct}%</span> : null}
           {!l.is_comp && l.discount_amount_usd ? <span>−${l.discount_amount_usd}</span> : null}
@@ -444,7 +487,9 @@ export default function QuoteBuilder() {
             </div>
           </div>
           <div className="flex items-center gap-3 flex-wrap justify-end">
-            <Tip label="Accepted needs a frozen version: the booking request for Reservations is built from it.">
+            <Tip label={statusLog?.length
+              ? `History: ${statusLog.join(" · ")}`
+              : "Accepted needs a frozen version: the room block request for Reservations is built from it. Confirmed and Paid come after."}>
               <div>
                 <Select value={quote.status} onValueChange={(v) => setStatus(v)}>
                   <SelectTrigger className="h-8 w-32 text-xs" aria-label="Quote status"><SelectValue /></SelectTrigger>
@@ -452,19 +497,28 @@ export default function QuoteBuilder() {
                     <SelectItem value="draft">Draft</SelectItem>
                     <SelectItem value="sent">Sent</SelectItem>
                     <SelectItem value="accepted">Accepted</SelectItem>
+                    <SelectItem value="confirmed">Confirmed</SelectItem>
+                    <SelectItem value="paid">Paid</SelectItem>
                     <SelectItem value="cancelled">Cancelled</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
             </Tip>
-            <Tip label={quote.status === "accepted" ? "The internal document for Reservations, built from the accepted version." : "Mark the quote Accepted first."}>
+            <Tip label={OPEN_STATUSES.includes(quote.status) ? "The rooms for Reservations to block, plus the revenue forecast. Built from the accepted version." : "Mark the quote Accepted first."}>
               <span>
-                <Button variant="outline" size="sm" className="gap-1.5" disabled={quote.status !== "accepted"}
-                  onClick={() => nav(`/quotes/${id}/booking`)}>
-                  <ClipboardList className="h-3.5 w-3.5" /> Booking request
+                <Button variant="outline" size="sm" className="gap-1.5" disabled={!OPEN_STATUSES.includes(quote.status)}
+                  onClick={() => nav(`/quotes/${id}/rooms`)}>
+                  <BedDouble className="h-3.5 w-3.5" /> Room block
                 </Button>
               </span>
             </Tip>
+            {hasBookingRequest && (
+              <Tip label="The booking request made for this quote before the room block request replaced it.">
+                <Button variant="ghost" size="sm" className="gap-1.5 text-muted-foreground" onClick={() => nav(`/quotes/${id}/booking`)}>
+                  <ClipboardList className="h-3.5 w-3.5" /> Booking request
+                </Button>
+              </Tip>
+            )}
             <div className="flex items-center gap-1.5 text-sm">
               <Tip label="Travellers on this quote — every per-person price multiplies by this number.">
                 <Label className="text-muted-foreground cursor-help underline decoration-dotted underline-offset-4 decoration-muted-foreground/50">Pax</Label>
@@ -608,13 +662,21 @@ export default function QuoteBuilder() {
       <div className="border rounded-lg p-4 space-y-3 sticky top-4">
         <div className="text-sm font-medium">Totals · {quote.pax_count} pax</div>
         <div className="space-y-1 text-sm">
-          {(["accommodation", "fnb", "transport", "experiences", "other"] as const).map((k) =>
-            totals.byProductLine[k] > 0 && (
+          {(["beds", "fnb", "tours"] as const).map((k) =>
+            totals.byRevenue[k] > 0 && (
               <div key={k} className="flex justify-between text-muted-foreground">
-                <span className="capitalize">{k === "fnb" ? "F&B" : k}</span>
-                <span className="tabular-nums">{usd(totals.byProductLine[k])}</span>
+                <span>{REVENUE_LABEL[k]}</span>
+                <span className="tabular-nums">{usd(totals.byRevenue[k])}</span>
               </div>
             ))}
+          {totals.byRevenue.untagged > 0 && (
+            <div className="flex justify-between text-[hsl(var(--st-pending))]">
+              <Tip label="Custom items with no revenue line yet. Pick one under each custom item's name.">
+                <span className="cursor-help underline decoration-dotted underline-offset-4">Custom, no revenue line</span>
+              </Tip>
+              <span className="tabular-nums">{usd(totals.byRevenue.untagged)}</span>
+            </div>
+          )}
           {totals.discountTotal > 0 && (
             <div className="flex justify-between text-[hsl(var(--st-pending))]">
               <span>Discounts & comps</span><span className="tabular-nums">−{usd(totals.discountTotal)}</span>
@@ -715,7 +777,7 @@ export default function QuoteBuilder() {
                   <div className="flex gap-1">
                     {quote.status === "accepted" && quote.accepted_version_id === v.id
                       ? <span className="h-8 px-2 inline-flex items-center gap-1 text-xs font-medium text-[hsl(var(--st-active))]"><Check className="h-3.5 w-3.5" /> Accepted</span>
-                      : <Button variant="outline" size="sm" className="h-8 text-xs" title="The client accepted this version: marks the quote Accepted and builds the booking request from it"
+                      : <Button variant="outline" size="sm" className="h-8 text-xs" title="The partner accepted this version: marks the quote Accepted and builds the room block request from it"
                           onClick={() => setStatus("accepted", v.id)}>Mark accepted</Button>}
                     <Button variant="outline" size="sm" className="h-8 gap-1" onClick={() => {
                       navigator.clipboard.writeText(url); toast.success("Share link copied");
@@ -758,6 +820,7 @@ function AddLineDialog({
   const [cTitle, setCTitle] = useState("");
   const [cPrice, setCPrice] = useState("");
   const [cPerPerson, setCPerPerson] = useState(true);
+  const [cRevenue, setCRevenue] = useState<RevenueLine | "">("");
   type PickerProduct = Product & { transport_details?: { departure_times: string[] } | null };
 
   const effLoc = locId ?? defaultLocation;
@@ -852,7 +915,8 @@ function AddLineDialog({
     if (!cTitle.trim()) { toast.error("Description required"); return; }
     const price = Number(cPrice);
     if (!isFinite(price)) { toast.error("Price must be a number"); return; }
-    await insert([{ kind: "custom", title: cTitle.trim(), qty: 1, unit_price_usd: price, per_person: cPerPerson }]);
+    if (!cRevenue) { toast.error("Pick its revenue line: beds, F&B or tours + transfers"); return; }
+    await insert([{ kind: "custom", title: cTitle.trim(), qty: 1, unit_price_usd: price, per_person: cPerPerson, revenue_line: cRevenue }]);
   };
 
   if (!kind) return null;
@@ -992,6 +1056,16 @@ function AddLineDialog({
                 <Switch checked={cPerPerson} onCheckedChange={setCPerPerson} />
                 Per person
               </label>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Revenue line</Label>
+              <Select value={cRevenue} onValueChange={(v) => setCRevenue(v as RevenueLine)}>
+                <SelectTrigger className="w-56" aria-label="Revenue line"><SelectValue placeholder="Pick one" /></SelectTrigger>
+                <SelectContent>
+                  {(Object.keys(REVENUE_LABEL) as RevenueLine[]).map((k) => <SelectItem key={k} value={k}>{REVENUE_LABEL[k]}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">Where Reservations counts it in the TA dashboard.</p>
             </div>
             <Button className="w-full" onClick={addCustom}>Add line</Button>
           </div>
