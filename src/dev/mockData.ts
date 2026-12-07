@@ -5,6 +5,7 @@
  */
 import { SIARGAO } from "../../tools/lineup/samples";
 import type { Location, Product, Role } from "@/lib/types";
+import { cleanGuests, cleanTrip, emptyGuest, emptyTrip, forPartner, partnerEmail, sendProblems, type Guest } from "@/lib/finalNumbers";
 
 if (!import.meta.env.DEV) throw new Error("The tour harness is development-only.");
 
@@ -107,7 +108,7 @@ const QUOTES: Row[] = [
     customers: { contact_name: "Lee Park", company_name: null, country: "Korea" }, quote_versions: [] },
   { id: "d0000000-0000-4000-8000-000000000003", reference: "Q-2026-027", title: "Uni society trip", status: "accepted", pax_count: 22, created_at: "2026-09-12T10:00:00Z",
     accepted_version_id: "e0000000-0000-4000-8000-000000000001", customer_id: null, discount_pct: null, discount_amount_usd: null, booking_notes: null,
-    customers: { contact_name: "Robin Hart", company_name: "Student Union", country: "UK" }, quote_versions: [{ version_no: 1, total_usd: 11950 }] },
+    customers: { contact_name: "Robin Hart", company_name: "Student Union", country: "UK", email: "partner@harness.local" }, quote_versions: [{ version_no: 1, total_usd: 11950 }] },
 ];
 
 // B2B drop 1 (Dec 2026): the accepted uni trip has days, lines and a frozen version, for the room block request page.
@@ -141,6 +142,48 @@ const UNI_VERSION: Row = {
   days: UNI_DAYS.map((d, i) => ({ ...d, location_name: LOCATIONS[i < 2 ? 0 : 1].name })), lines: UNI_LINES,
 };
 
+// B2B drop 2 (Dec 2026): the uni trip's final numbers, part filled in by the partner. Made-up people.
+export const UNI_FORM_TOKEN = "a".repeat(64);
+const UNI_FINAL: Row = {
+  id: "e1000000-0000-4000-8000-000000000001", quote_id: UNI, token: UNI_FORM_TOKEN,
+  trip: { ...emptyTrip(), travellers: 22, leader_travelling: true, leader_name: "Robin Hart", leader_phone: "+44 7700 900000", extra_private: true, notes: "Two vegetarians." },
+  guests: [
+    { ...emptyGuest("e2000000-0000-4000-8000-000000000001"), name: "Alex Sample", nationality: "British", dob: "2004-02-10", passport_no: "SAMPLE001", contact: "alex@example.com" },
+    { ...emptyGuest("e2000000-0000-4000-8000-000000000002"), name: "Jamie Example", nationality: "Irish", dob: "1989-07-01", passport_no: "SAMPLE002", contact: "+353 85 000 0000", room: "private", share_with: "Alex Sample", notes: "Vegetarian" },
+    { ...emptyGuest("e2000000-0000-4000-8000-000000000003"), name: "Sam Placeholder", nationality: "British", dob: "2003-11-30", contact: "sam@example.com" },
+  ],
+  staff: { guests: { "e2000000-0000-4000-8000-000000000002": { free_place: false, upgrade: "Twin private, Phuket", note: "" } }, note: "" },
+  partner_saved_at: "2026-12-05T09:30:00Z", submitted_at: null, request_sent_at: "2026-12-01T01:00:00Z", request_sent_to: ["partner@harness.local"],
+  reminder_sent_at: null, passports_deleted_at: null,
+};
+
+/** The final-numbers Edge Function, as the harness answers it. Writes are swallowed like everything else. */
+function finalNumbersFn(body: Record<string, unknown>) {
+  const now = new Date().toISOString();
+  if (body.action === "form") {
+    return {
+      partner: "Student Union", title: "Uni society trip", reference: "Q-2026-027", pax: 22, departs: "2027-03-31", ends: "2027-04-04",
+      hostels: [LOCATIONS[0].name, LOCATIONS[1].name], airport: false, due: "2027-03-01", locked: null,
+      trip: UNI_FINAL.trip, guests: forPartner(UNI_FINAL.guests as Guest[]), submitted_at: null, saved_at: UNI_FINAL.partner_saved_at,
+    };
+  }
+  if (body.action === "save") {
+    const guests = cleanGuests(body.guests);
+    if (body.submit === true) {
+      const problems = sendProblems(cleanTrip(body.trip), guests, "2027-03-31");
+      if (problems.length) return { error: "Some details are still missing.", problems };
+    }
+    return { ok: true, saved_at: now, submitted_at: body.submit === true ? now : null, guests: forPartner(guests) };
+  }
+  if (body.action === "plan") return { ok: true, auto: false, plan: [] };
+  if (body.action === "preview") {
+    return { ok: true, to: ["partner@harness.local"], cc: ["reservations@harness.local"],
+      ...partnerEmail({ kind: "form", firstName: "Robin", title: "Uni society trip", reference: "Q-2026-027", departs: "2027-03-31", today: now.slice(0, 10), link: `${window.location.origin}/f/${UNI_FORM_TOKEN}` }) };
+  }
+  if (body.action === "send") return { ok: true, sent: true, to: ["partner@harness.local"], cc: ["reservations@harness.local"] };
+  return { error: "Unknown action" };
+}
+
 function audit(): Row[] {
   return LOCATIONS.flatMap((l, li) => [
     { id: li * 10 + 1, table_name: "products", action: "UPDATE", changed_by: "harness-gm", changed_at: new Date(Date.now() - 12 * 60_000).toISOString(), location_id: l.id,
@@ -173,6 +216,7 @@ function tables(persona: HarnessPersona): Record<string, Row[] | Row> {
     quote_versions: [UNI_VERSION],
     quote_status_events: [{ quote_id: UNI, to_status: "accepted", changed_at: "2026-09-21T09:00:00Z", changed_by: "harness-ho" }],
     room_blocks: [],
+    final_numbers: [UNI_FINAL],
     booking_requests: [],
     quote_itineraries: [],
     audit_log: audit(),
@@ -240,7 +284,7 @@ const RESERVED = new Set(["select", "order", "limit", "offset", "or", "and", "on
 const json = (body: unknown, init: ResponseInit = {}) =>
   new Response(body === undefined ? null : JSON.stringify(body), { status: 200, ...init, headers: { "content-type": "application/json", ...(init.headers ?? {}) } });
 
-export function mockResponse(url: URL, method: string, headers: Headers, persona: HarnessPersona): Response {
+export function mockResponse(url: URL, method: string, headers: Headers, persona: HarnessPersona, body: string | null = null): Response {
   const path = url.pathname;
   if (path === "/rest/v1/rpc/list_quotes") return json(tables(persona).quotes);   // the Quotes list (migration 021)
   if (path === "/rest/v1/rpc/website_status") return json({ pending: 1, last_done_at: null, last_done_by: null });   // product page (024)
@@ -248,6 +292,10 @@ export function mockResponse(url: URL, method: string, headers: Headers, persona
   if (path === "/rest/v1/rpc/lineup_set_key") return json({});
   if (path === "/rest/v1/rpc/b2b_defaults") return json({ to: "reservations@harness.local", cc: "" });   // room block request (042)
   if (path === "/functions/v1/lineup") return json({ ok: true, bundle: lineupBundle(persona, true) });
+  if (path === "/functions/v1/final-numbers") {   // final numbers (043)
+    const out = finalNumbersFn(body ? JSON.parse(body) : {}) as { problems?: string[] };
+    return json(out, { status: out.problems ? 400 : 200 });
+  }
   if (path.startsWith("/rest/v1/rpc/")) return json(null);
   if (path.startsWith("/rest/v1/")) {
     const wantsObject = (headers.get("accept") ?? "").includes("vnd.pgrst.object");
@@ -288,7 +336,7 @@ export function installMockFetch(persona: HarnessPersona) {
     const method = (init?.method ?? req?.method ?? "GET").toUpperCase();
     const headers = new Headers(init?.headers ?? req?.headers);
     await new Promise((r) => setTimeout(r, 120));   // a little latency, like hostel wifi on a good day
-    return mockResponse(url, method, headers, current);
+    return mockResponse(url, method, headers, current, typeof init?.body === "string" ? init.body : null);
   };
 }
 

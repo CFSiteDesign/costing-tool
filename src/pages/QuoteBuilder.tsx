@@ -21,7 +21,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { Plus, Trash2, Percent, Copy, ExternalLink, FileText, GripVertical, Clock, CopyPlus, LogOut, AlertTriangle, Sparkles, ClipboardList, Check, BedDouble } from "lucide-react";
+import { Plus, Trash2, Percent, Copy, ExternalLink, FileText, GripVertical, Clock, CopyPlus, LogOut, AlertTriangle, Sparkles, ClipboardList, Check, BedDouble, Users } from "lucide-react";
 import { appUrl } from "@/lib/paths";
 
 type Day = { id: string; day_no: number; date: string | null; location_id: string | null; notes: string | null };
@@ -509,6 +509,14 @@ export default function QuoteBuilder() {
                 <Button variant="outline" size="sm" className="gap-1.5" disabled={!OPEN_STATUSES.includes(quote.status)}
                   onClick={() => nav(`/quotes/${id}/rooms`)}>
                   <BedDouble className="h-3.5 w-3.5" /> Room block
+                </Button>
+              </span>
+            </Tip>
+            <Tip label={OPEN_STATUSES.includes(quote.status) ? "The partner's final numbers form: guest list, rooming, extras. Goes to the partner 37 days before departure." : "Mark the quote Accepted first."}>
+              <span>
+                <Button variant="outline" size="sm" className="gap-1.5" disabled={!OPEN_STATUSES.includes(quote.status)}
+                  onClick={() => nav(`/quotes/${id}/numbers`)}>
+                  <Users className="h-3.5 w-3.5" /> Final numbers
                 </Button>
               </span>
             </Tip>
