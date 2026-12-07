@@ -7,6 +7,7 @@ import { SIARGAO } from "../../tools/lineup/samples";
 import type { Location, Product, Role } from "@/lib/types";
 import { cleanGuests, cleanTrip, emptyGuest, emptyTrip, forPartner, partnerEmail, sendProblems, type Guest } from "@/lib/finalNumbers";
 import { gmEmail, hostels, items, type CDay, type CLine, type GmBrief } from "@/lib/b2bConfirmed";
+import { paidEmail, revenue, type PLine } from "@/lib/b2bPaid";
 
 if (!import.meta.env.DEV) throw new Error("The tour harness is development-only.");
 
@@ -198,6 +199,7 @@ function gmBrief(locationId: string): GmBrief | null {
     itineraryUrl: null,
   };
 }
+const uniMoney = () => ({ pax_count: 22, total_usd: UNI_VERSION.total_usd as number, lines: UNI_VERSION.lines as PLine[] });
 function b2bConfirmedFn(body: Record<string, unknown>) {
   const now = new Date().toISOString();
   const canSend = ["confirmed", "paid"].includes(String(QUOTES[2].status));
@@ -214,7 +216,22 @@ function b2bConfirmedFn(body: Record<string, unknown>) {
         ...h, gms: i === 0 ? ["gm@harness.local"] : [], check: null,
       })),
       form: { to: ["reservations@harness.local"], cc: [], sent: null },
+      revenue: {
+        can_send: QUOTES[2].status === "paid", to: ["reservations@harness.local"], cc: [], forecast: revenue(uniMoney()), forecast_saved: false,
+        actual: revenue(uniMoney(), {}, { travellers: 22, free: 0 }), travellers: 22, free: 0, quote_pax: 22, from_final: true, sent: null,
+      },
     };
+  }
+  if (body.action === "paid_preview") {
+    return { ok: true, to: ["reservations@harness.local"], cc: [], ...paidEmail({
+      title: "Uni society trip", reference: "Q-2026-027", partner: "Student Union", departs: "2027-03-31",
+      forecast: revenue(uniMoney()), actual: revenue(uniMoney(), {}, { travellers: 22, free: 0 }),
+      travellers: 22, free: 0, quotePax: 22, fromFinal: true, link: `${window.location.origin}/quotes/${UNI}/confirm`,
+    }) };
+  }
+  if (body.action === "paid_send") {
+    if (QUOTES[2].status !== "paid") return { error: "The actual revenue goes to Adel once the trip is marked Paid." };
+    return { ok: true, sent: true, to: ["reservations@harness.local"], cc: [], sent_at: now };
   }
   if (body.action === "gm_preview") {
     const b = gmBrief(String(body.location_id));

@@ -5,6 +5,7 @@ import { supabase } from "@/lib/supabase";
 import { invokeErrorMessage } from "@/lib/aiErrors";
 import { cleanStaff, cleanTrip, longDate, type Guest } from "@/lib/finalNumbers";
 import { stayText, type CLine, type Stay } from "@/lib/b2bConfirmed";
+import { PAID_CAVEAT, paidBasis, paidRows, type Revenue } from "@/lib/b2bPaid";
 import { buildRows, type BlockRow } from "@/lib/roomBlock";
 import { buildBookingForm } from "@/lib/bookingForm";
 import { bookingFormBlob, download, toBase64 } from "@/lib/bookingFormXlsx";
@@ -14,7 +15,7 @@ import { Label } from "@/components/ui/label";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { ArrowLeft, Send, Eye, Download, AlertTriangle, CheckCircle2, MessageSquareWarning, Clock, FileSpreadsheet } from "lucide-react";
+import { ArrowLeft, Send, Eye, Download, AlertTriangle, CheckCircle2, MessageSquareWarning, Clock, FileSpreadsheet, Banknote } from "lucide-react";
 
 /**
  * At Confirmed (B2B process, Hayley, Dec 2026; drop 3). First the GMs of every hostel on the route check their part of
@@ -35,6 +36,11 @@ interface Plan {
   status: string; can_send: boolean; itinerary_url: string | null; team: number;
   hostels: { location_id: string | null; location: string; stays: Stay[]; gms: string[]; check: Check | null }[];
   form: { to: string[]; cc: string[]; sent: { sent_to: string[]; sent_cc: string[] | null; sent_at: string; send_count: number; file_name: string } | null };
+  revenue: {
+    can_send: boolean; to: string[]; cc: string[]; forecast: Revenue; forecast_saved: boolean; actual: Revenue;
+    travellers: number; free: number; quote_pax: number; from_final: boolean;
+    sent: { sent_to: string[]; sent_cc: string[] | null; sent_at: string; send_count: number } | null;
+  };
 }
 
 async function call<T>(body: Record<string, unknown>): Promise<T> {
@@ -171,13 +177,28 @@ export default function Confirmed() {
     setBusy(null);
   };
   const sent = plan.form.sent;
+  const rev = plan.revenue;
+  const showPaidPreview = async () => {
+    setBusy("paid-preview");
+    try { setPreview(await call({ action: "paid_preview", quote_id: id })); } catch (e) { toast.error((e as Error).message); }
+    setBusy(null);
+  };
+  const sendPaid = async () => {
+    setBusy("paid");
+    try {
+      await call({ action: "paid_send", quote_id: id });
+      toast.success(`Actual revenue sent to ${rev.to.join(", ")}`);
+      refresh();
+    } catch (e) { toast.error((e as Error).message); }
+    setBusy(null);
+  };
 
   return (
     <div className="p-4 space-y-5 max-w-6xl">
       <div className="flex items-center gap-2">
         <Button variant="ghost" size="icon" onClick={() => nav(`/quotes/${id}`)} aria-label="Back to the quote"><ArrowLeft className="h-4 w-4" /></Button>
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold">GM check and booking form</h1>
+          <h1 className="text-xl font-semibold">GM check, booking form and revenue</h1>
           <div className="text-sm text-muted-foreground truncate">
             {q.reference} · {q.title} · {partner}{departs ? ` · departs ${longDate(departs)}` : ""}
           </div>
@@ -340,6 +361,59 @@ export default function Confirmed() {
           </AlertDialog>
           <span className="text-xs text-muted-foreground">
             {sent ? `Sent ${day(sent.sent_at)} to ${sent.sent_to.join(", ")}${sent.send_count > 1 ? `, ${sent.send_count} times in all` : ""}.` : "Not sent yet."}
+          </span>
+        </div>
+      </section>
+
+      {/* 3. Paid: actual revenue -------------------------------------------------------------------------------------- */}
+      <section className="rounded-lg border p-4 space-y-4">
+        <div className="space-y-1 max-w-3xl">
+          <h2 className="font-semibold">3. Paid: the actual revenue for the TA dashboard</h2>
+          <p className="text-sm text-muted-foreground">
+            When the trip is marked Paid, Adel gets the actual beds, F&B and tours + transfers revenue to swap in for the forecast he logged at Accepted.
+            It goes once, automatically. {paidBasis({ travellers: rev.travellers, free: rev.free, quotePax: rev.quote_pax, fromFinal: rev.from_final })}
+          </p>
+        </div>
+        <table className="text-sm">
+          <thead>
+            <tr className="text-[11px] uppercase tracking-wide text-muted-foreground border-b">
+              <th className="py-2 pr-8 text-left font-medium" />
+              <th className="py-2 pr-8 text-right font-medium">Forecast{rev.forecast_saved ? " (sent at Accepted)" : ""}</th>
+              <th className="py-2 text-right font-medium">Actual</th>
+            </tr>
+          </thead>
+          <tbody>
+            {paidRows({ forecast: rev.forecast, actual: rev.actual }).map(([label, f, a]) => (
+              <tr key={label} className={`border-b last:border-0 ${label === "Total" ? "font-medium" : ""}`}>
+                <td className="py-1.5 pr-8">{label}</td>
+                <td className="py-1.5 pr-8 text-right tabular-nums text-muted-foreground">{f}</td>
+                <td className="py-1.5 text-right tabular-nums">{a}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="text-xs text-muted-foreground">{PAID_CAVEAT}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" className="gap-1.5" onClick={showPaidPreview} disabled={!!busy}><Eye className="h-3.5 w-3.5" /> Preview the email</Button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button size="sm" className="gap-1.5" disabled={!rev.can_send || !rev.to.length || !!busy}>
+                <Banknote className="h-3.5 w-3.5" /> {rev.sent ? "Send it again" : "Send it to Adel"}
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Email the actual revenue to {rev.to.join(", ")}?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {rev.cc.length ? `Cc ${rev.cc.join(", ")}. ` : ""}Total {paidRows({ forecast: rev.forecast, actual: rev.actual }).find((r) => r[0] === "Total")?.[2]}. Replies come to you.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={sendPaid}>Send</AlertDialogAction></AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+          <span className="text-xs text-muted-foreground">
+            {rev.sent ? `Sent ${day(rev.sent.sent_at)} to ${rev.sent.sent_to.join(", ")}${rev.sent.send_count > 1 ? `, ${rev.sent.send_count} times in all` : ""}.`
+              : rev.can_send ? "Not sent yet." : "Goes when the trip is marked Paid."}
           </span>
         </div>
       </section>

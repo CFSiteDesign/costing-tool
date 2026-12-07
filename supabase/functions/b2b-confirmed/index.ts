@@ -3,6 +3,8 @@ import {
   allCheckedEmail, bookingFormEmail, changeEmail, gmEmail, hostels, items, type CDay, type CLine, type GmBrief,
 } from "../_shared/b2b-confirmed.ts";
 import { cleanStaff, cleanTrip } from "../_shared/final-numbers.ts";
+import { paidEmail, revenue, type PaidBrief, type PLine, type Revenue } from "../_shared/b2b-paid.ts";
+import type { RevenueLine } from "../_shared/pricing.ts";
 
 // At Confirmed (B2B group bookings, drop 3: Hayley's process doc, 7 Dec 2026; migration 044).
 // Staff (head office / sales / admin, by their login):
@@ -10,6 +12,8 @@ import { cleanStaff, cleanTrip } from "../_shared/final-numbers.ts";
 //   {action:"gm_preview", quote_id, location_id}       the GM email, nothing sent
 //   {action:"gm_send", quote_id, sends:[{location_id, to}]}   email the GMs (Confirmed or Paid only)
 //   {action:"form_send", quote_id, file_name, file_base64, to, cc}   the booking form to Reservations (Confirmed or Paid)
+//   {action:"paid_preview", quote_id}                  the actual revenue email to Adel, nothing sent (drop 4, migration 045)
+//   {action:"paid_send", quote_id, auto?}              send it (Paid only); auto = the builder's status change, sends once
 // GMs (no login, by the private token in their link):
 //   {action:"gm_view", token}                          their hostel's part of the trip, counts only
 //   {action:"gm_answer", token, answer, note, name}    "ok" or "change" (a change needs a note)
@@ -36,7 +40,10 @@ async function config() {
   const { data } = await admin.from("sync_config").select("key, value").like("key", "b2b_%");
   const m = Object.fromEntries((data ?? []).map((r) => [r.key, r.value ?? ""]));
   const to = emails(m.b2b_room_block_to), cc = emails(m.b2b_room_block_cc);
-  return { team: [...new Set([...to, ...cc])], formTo: [...new Set([...to, ...emails(m.b2b_booking_form_to)])], formCc: cc.filter((x) => !to.includes(x)) };
+  return {
+    team: [...new Set([...to, ...cc])], blockTo: to, blockCc: cc.filter((x) => !to.includes(x)),
+    formTo: [...new Set([...to, ...emails(m.b2b_booking_form_to)])], formCc: cc.filter((x) => !to.includes(x)),
+  };
 }
 
 /** The confirmed trip as the GM emails and the plan need it, from its accepted (frozen) version. */
@@ -45,11 +52,12 @@ async function tripCtx(quoteId: string) {
     .select("id, reference, title, status, pax_count, accepted_version_id, customers(company_name, contact_name)")
     .eq("id", quoteId).maybeSingle();
   if (!q || !q.accepted_version_id) return null;
-  const [{ data: v }, { data: fn }, { data: rb }, { data: it }] = await Promise.all([
-    admin.from("quote_versions").select("id, version_no, days, lines").eq("id", q.accepted_version_id).maybeSingle(),
+  const [{ data: v }, { data: fn }, { data: rb }, { data: it }, { data: custom }] = await Promise.all([
+    admin.from("quote_versions").select("id, version_no, pax_count, total_usd, days, lines").eq("id", q.accepted_version_id).maybeSingle(),
     admin.from("final_numbers").select("trip, staff").eq("quote_id", quoteId).maybeSingle(),
-    admin.from("room_blocks").select("rows").eq("quote_id", quoteId).maybeSingle(),
+    admin.from("room_blocks").select("rows, forecast").eq("quote_id", quoteId).maybeSingle(),
     admin.from("quote_itineraries").select("share_slug").eq("quote_id", quoteId).maybeSingle(),
+    admin.from("quote_lines").select("id, revenue_line").eq("quote_id", quoteId).eq("kind", "custom"),
   ]);
   const days = (v?.days ?? []) as CDay[];
   const lines = (v?.lines ?? []) as CLine[];
@@ -66,6 +74,11 @@ async function tripCtx(quoteId: string) {
     travellers: trip?.travellers ?? q.pax_count,
     free: Object.values(staff.guests).filter((g) => g.free_place).length,
     rooms: ((rb?.rows ?? []) as { location: string; room: string; beds: string }[]),
+    // drop 4: the money side
+    version: { pax_count: Number(v?.pax_count ?? q.pax_count), total_usd: v?.total_usd ?? 0, lines: (v?.lines ?? []) as PLine[] },
+    tags: Object.fromEntries((custom ?? []).map((l) => [l.id as string, (l.revenue_line ?? null) as RevenueLine | null])),
+    forecastSaved: (rb?.forecast ?? null) as Revenue | null,
+    fromFinal: !!trip?.travellers,
     itineraryUrl: it?.share_slug ? `${APP}/it/${it.share_slug}` : null,
     route: hostels(days, lines),
     things: items(days, lines, cats),
@@ -83,6 +96,19 @@ function brief(ctx: Ctx, locationId: string): GmBrief | null {
     rooms: ctx.rooms.filter((r) => r.location === h.location).map((r) => ({ room: r.room, beds: r.beds })),
     items: ctx.things.filter((i) => i.location_id === locationId).map(({ date, time, title, gm_arranges }) => ({ date, time, title, gm_arranges })),
     itineraryUrl: ctx.itineraryUrl,
+  };
+}
+
+/** Actual revenue at Paid, next to the forecast Adel logged at Accepted (the saved one, else worked out the same way). */
+function paidBrief(ctx: Ctx): PaidBrief {
+  const quotePax = ctx.version.pax_count;
+  const free = Math.min(ctx.free, ctx.travellers);
+  return {
+    title: ctx.q.title, reference: ctx.q.reference, partner: ctx.partner, departs: ctx.departs,
+    forecast: ctx.forecastSaved ?? revenue(ctx.version, ctx.tags),
+    actual: ctx.fromFinal ? revenue(ctx.version, ctx.tags, { travellers: ctx.travellers, free }) : revenue(ctx.version, ctx.tags),
+    travellers: ctx.travellers, free, quotePax, fromFinal: ctx.fromFinal,
+    link: `${APP}/quotes/${ctx.q.id}/confirm`,
   };
 }
 
@@ -173,10 +199,12 @@ Deno.serve(async (req: Request) => {
 
     if (body.action === "plan") {
       const cfg = await config();
-      const [{ data: checks }, { data: form }] = await Promise.all([
+      const [{ data: checks }, { data: form }, { data: paid }] = await Promise.all([
         admin.from("itinerary_checks").select("location_id, token, sent_to, sent_at, send_count, answer, note, answered_by, answered_at").eq("quote_id", ctx.q.id),
         admin.from("booking_forms").select("sent_to, sent_cc, sent_at, send_count, file_name").eq("quote_id", ctx.q.id).maybeSingle(),
+        admin.from("revenue_actuals").select("sent_to, sent_cc, sent_at, send_count").eq("quote_id", ctx.q.id).maybeSingle(),
       ]);
+      const pb = paidBrief(ctx);
       const hostelsOut = await Promise.all(ctx.route.map(async (h) => ({
         location_id: h.location_id, location: h.location, stays: h.stays,
         gms: h.location_id ? await gmsOf(h.location_id) : [],
@@ -185,6 +213,10 @@ Deno.serve(async (req: Request) => {
       return json({
         ok: true, status: ctx.q.status, can_send: canSend, itinerary_url: ctx.itineraryUrl, team: cfg.team.length,
         hostels: hostelsOut, form: { to: cfg.formTo, cc: cfg.formCc, sent: form ?? null },
+        revenue: {
+          can_send: ctx.q.status === "paid", to: cfg.blockTo, cc: cfg.blockCc, forecast: pb.forecast, forecast_saved: !!ctx.forecastSaved,
+          actual: pb.actual, travellers: pb.travellers, free: pb.free, quote_pax: pb.quotePax, from_final: pb.fromFinal, sent: paid ?? null,
+        },
       });
     }
 
@@ -246,6 +278,27 @@ Deno.serve(async (req: Request) => {
         send_count: (prev?.send_count ?? 0) + 1,
       }, { onConflict: "quote_id" });
       return json({ ok: true, sent: true, to, cc, sent_at: now });
+    }
+
+    if (body.action === "paid_preview") {
+      const cfg = await config();
+      return json({ ok: true, to: cfg.blockTo, cc: cfg.blockCc, ...paidEmail(paidBrief(ctx)) });
+    }
+
+    if (body.action === "paid_send") {
+      if (ctx.q.status !== "paid") return json({ error: "The actual revenue goes to Adel once the trip is marked Paid." }, 400);
+      const { data: prev } = await admin.from("revenue_actuals").select("send_count").eq("quote_id", ctx.q.id).maybeSingle();
+      if (body.auto === true && (prev?.send_count ?? 0) > 0) return json({ ok: true, skipped: true });   // each status change sends once
+      const cfg = await config();
+      if (!cfg.blockTo.length) return json({ error: "No Reservations address is set for B2B emails" }, 400);
+      const b = paidBrief(ctx);
+      await sendEmail({ to: cfg.blockTo, cc: cfg.blockCc, replyTo: who.email ? [who.email] : undefined, ...paidEmail(b) });
+      const now = new Date().toISOString();
+      await admin.from("revenue_actuals").upsert({
+        quote_id: ctx.q.id, version_id: ctx.versionId ?? null, forecast: b.forecast, actual: b.actual, travellers: b.travellers, free_places: b.free,
+        sent_to: cfg.blockTo, sent_cc: cfg.blockCc, sent_at: now, sent_by: who.id, send_count: (prev?.send_count ?? 0) + 1,
+      }, { onConflict: "quote_id" });
+      return json({ ok: true, sent: true, to: cfg.blockTo, cc: cfg.blockCc, sent_at: now });
     }
 
     return json({ error: "Unknown action" }, 400);

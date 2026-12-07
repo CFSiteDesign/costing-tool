@@ -23,6 +23,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Plus, Trash2, Percent, Copy, ExternalLink, FileText, GripVertical, Clock, CopyPlus, LogOut, AlertTriangle, Sparkles, ClipboardList, Check, BedDouble, Users, FileSpreadsheet } from "lucide-react";
 import { appUrl } from "@/lib/paths";
+import { invokeErrorMessage } from "@/lib/aiErrors";
 
 type Day = { id: string; day_no: number; date: string | null; location_id: string | null; notes: string | null };
 type Version = { id: string; version_no: number; created_at: string; total_usd: number; per_person_usd: number; share_slug: string; sent_at: string | null };
@@ -161,6 +162,7 @@ export default function QuoteBuilder() {
   const patchQuote = async (patch: Record<string, unknown>) => {
     const { error } = await supabase.from("quotes").update(patch).eq("id", id!);
     if (error) toast.error(error.message); else invalidate();
+    return !error;
   };
 
   const patchDay = async (dayId: string, patch: Record<string, unknown>) => {
@@ -185,8 +187,17 @@ export default function QuoteBuilder() {
     if ((status === "confirmed" || status === "paid") && !quote?.accepted_version_id) {
       toast.error("Mark the version the partner agreed to as accepted first (Versions > Mark accepted)"); return;
     }
-    await patchQuote({ status });
+    if (!(await patchQuote({ status }))) return;
     logChanged();
+    if (status === "paid") {   // drop 4: Adel gets the actual revenue for the TA dashboard, once
+      const { data, error } = await supabase.functions.invoke("b2b-confirmed", { body: { action: "paid_send", quote_id: id, auto: true } });
+      const msg = error ? await invokeErrorMessage(error) : data?.error;
+      if (msg) toast.error(`Marked Paid, but the actual revenue email to Adel didn't send: ${msg}`,
+        { action: { label: "Open it", onClick: () => nav(`/quotes/${id}/confirm`) } });
+      else toast.success(data?.skipped ? "Paid. Adel already has the actual revenue for this trip." : "Paid. Adel has the actual revenue for the TA dashboard.",
+        { action: { label: "Open it", onClick: () => nav(`/quotes/${id}/confirm`) } });
+      return;
+    }
     if (status === "confirmed") {
       toast.success("Confirmed. Next, the GMs check the itinerary, then the booking form goes to Reservations.",
         { action: { label: "Open it", onClick: () => nav(`/quotes/${id}/confirm`) } });
@@ -524,7 +535,7 @@ export default function QuoteBuilder() {
                 </Button>
               </span>
             </Tip>
-            <Tip label={OPEN_STATUSES.includes(quote.status) ? "At Confirmed: the GMs check the itinerary, then the booking form goes to Reservations." : "Mark the quote Accepted first."}>
+            <Tip label={OPEN_STATUSES.includes(quote.status) ? "At Confirmed: the GMs check the itinerary, then the booking form goes to Reservations. At Paid: Adel gets the actual revenue." : "Mark the quote Accepted first."}>
               <span>
                 <Button variant="outline" size="sm" className="gap-1.5" disabled={!OPEN_STATUSES.includes(quote.status)}
                   onClick={() => nav(`/quotes/${id}/confirm`)}>
