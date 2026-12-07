@@ -21,7 +21,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { Plus, Trash2, Percent, Copy, ExternalLink, FileText, GripVertical, Clock, CopyPlus, LogOut, AlertTriangle, Sparkles, ClipboardList, Check, BedDouble, Users } from "lucide-react";
+import { Plus, Trash2, Percent, Copy, ExternalLink, FileText, GripVertical, Clock, CopyPlus, LogOut, AlertTriangle, Sparkles, ClipboardList, Check, BedDouble, Users, FileSpreadsheet } from "lucide-react";
 import { appUrl } from "@/lib/paths";
 
 type Day = { id: string; day_no: number; date: string | null; location_id: string | null; notes: string | null };
@@ -187,6 +187,10 @@ export default function QuoteBuilder() {
     }
     await patchQuote({ status });
     logChanged();
+    if (status === "confirmed") {
+      toast.success("Confirmed. Next, the GMs check the itinerary, then the booking form goes to Reservations.",
+        { action: { label: "Open it", onClick: () => nav(`/quotes/${id}/confirm`) } });
+    }
   };
 
   const addDay = async () => {
@@ -517,6 +521,14 @@ export default function QuoteBuilder() {
                 <Button variant="outline" size="sm" className="gap-1.5" disabled={!OPEN_STATUSES.includes(quote.status)}
                   onClick={() => nav(`/quotes/${id}/numbers`)}>
                   <Users className="h-3.5 w-3.5" /> Final numbers
+                </Button>
+              </span>
+            </Tip>
+            <Tip label={OPEN_STATUSES.includes(quote.status) ? "At Confirmed: the GMs check the itinerary, then the booking form goes to Reservations." : "Mark the quote Accepted first."}>
+              <span>
+                <Button variant="outline" size="sm" className="gap-1.5" disabled={!OPEN_STATUSES.includes(quote.status)}
+                  onClick={() => nav(`/quotes/${id}/confirm`)}>
+                  <FileSpreadsheet className="h-3.5 w-3.5" /> Booking form
                 </Button>
               </span>
             </Tip>

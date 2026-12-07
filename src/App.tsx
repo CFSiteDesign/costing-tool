@@ -27,6 +27,8 @@ import BookingRequest from "./pages/BookingRequest";
 import RoomBlock from "./pages/RoomBlock";
 import FinalNumbers from "./pages/FinalNumbers";
 import FinalNumbersForm from "./pages/FinalNumbersForm";
+import Confirmed from "./pages/Confirmed";
+import GmCheck from "./pages/GmCheck";
 import ItineraryPublic from "./pages/ItineraryPublic";
 import SettingsPage from "./pages/settings/SettingsPage";
 import ImportsPage from "./pages/settings/ImportsPage";
@@ -58,6 +60,7 @@ const App = () => (
             <Route path="/a/:slug" element={<Agreement />} />
             <Route path="/it/:slug" element={<ItineraryPublic />} />
             <Route path="/f/:token" element={<FinalNumbersForm />} />
+            <Route path="/g/:token" element={<GmCheck />} />
             <Route element={<AppShell />}>
               <Route path="/" element={<Navigate to="/experiences" replace />} />
               <Route path="/experiences" element={<Experiences />} />
@@ -76,6 +79,7 @@ const App = () => (
                 <Route path="/quotes/:id/booking" element={<BookingRequest />} />
                 <Route path="/quotes/:id/rooms" element={<RoomBlock />} />
                 <Route path="/quotes/:id/numbers" element={<FinalNumbers />} />
+                <Route path="/quotes/:id/confirm" element={<Confirmed />} />
               </Route>
               <Route path="/global-events" element={<GlobalEvents />} />
               <Route path="/approvals" element={<Approvals />} />

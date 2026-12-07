@@ -6,6 +6,7 @@
 import { SIARGAO } from "../../tools/lineup/samples";
 import type { Location, Product, Role } from "@/lib/types";
 import { cleanGuests, cleanTrip, emptyGuest, emptyTrip, forPartner, partnerEmail, sendProblems, type Guest } from "@/lib/finalNumbers";
+import { gmEmail, hostels, items, type CDay, type CLine, type GmBrief } from "@/lib/b2bConfirmed";
 
 if (!import.meta.env.DEV) throw new Error("The tour harness is development-only.");
 
@@ -184,6 +185,53 @@ function finalNumbersFn(body: Record<string, unknown>) {
   return { error: "Unknown action" };
 }
 
+// B2B drop 3 (Dec 2026): the GM check and the booking form. The uni trip is Accepted, so sending stays shut.
+export const UNI_GM_TOKEN = "b".repeat(64);
+function gmBrief(locationId: string): GmBrief | null {
+  const days = UNI_VERSION.days as CDay[], lines = UNI_VERSION.lines as CLine[];
+  const h = hostels(days, lines).find((x) => x.location_id === locationId);
+  if (!h) return null;
+  return {
+    hostel: h.location, partner: "Student Union", title: "Uni society trip", reference: "Q-2026-027", stays: h.stays, travellers: 22, free: 0,
+    rooms: [{ room: "Dorm", beds: "22" }],
+    items: items(days, lines).filter((i) => i.location_id === locationId).map(({ date, time, title, gm_arranges }) => ({ date, time, title, gm_arranges })),
+    itineraryUrl: null,
+  };
+}
+function b2bConfirmedFn(body: Record<string, unknown>) {
+  const now = new Date().toISOString();
+  const canSend = ["confirmed", "paid"].includes(String(QUOTES[2].status));
+  if (body.action === "gm_view" || body.action === "gm_answer") {
+    if (body.token !== UNI_GM_TOKEN) return { error: "This link isn't valid. Ask head office for a new one." };
+    if (body.action === "gm_view") return { ...gmBrief(LOCATIONS[0].id)!, closed: null, answer: null, note: null, answered_by: null, answered_at: null };
+    if (body.answer !== "ok" && body.answer !== "change") return { error: "Pick an answer" };
+    return { ok: true, answer: body.answer, note: String(body.note ?? "") || null, answered_by: String(body.name ?? "") || null, answered_at: now };
+  }
+  if (body.action === "plan") {
+    return {
+      status: QUOTES[2].status, can_send: canSend, itinerary_url: null, team: 1,
+      hostels: hostels(UNI_VERSION.days as CDay[], UNI_VERSION.lines as CLine[]).map((h, i) => ({
+        ...h, gms: i === 0 ? ["gm@harness.local"] : [], check: null,
+      })),
+      form: { to: ["reservations@harness.local"], cc: [], sent: null },
+    };
+  }
+  if (body.action === "gm_preview") {
+    const b = gmBrief(String(body.location_id));
+    return b ? { ok: true, ...gmEmail(b, `${window.location.origin}/g/${UNI_GM_TOKEN}`) } : { error: "That hostel isn't on this trip" };
+  }
+  if (body.action === "gm_send") {
+    if (!canSend) return { error: "The GMs check the itinerary once the trip is Confirmed." };
+    const sends = (body.sends as { location_id: string }[]) ?? [];
+    return { ok: true, results: sends.map((x) => ({ hostel: LOCATIONS.find((l) => l.id === x.location_id)?.name, sent: true })) };
+  }
+  if (body.action === "form_send") {
+    if (!canSend) return { error: "The booking form goes to Reservations once the trip is Confirmed." };
+    return { ok: true, sent: true, to: body.to, cc: body.cc, sent_at: now };
+  }
+  return { error: "Unknown action" };
+}
+
 function audit(): Row[] {
   return LOCATIONS.flatMap((l, li) => [
     { id: li * 10 + 1, table_name: "products", action: "UPDATE", changed_by: "harness-gm", changed_at: new Date(Date.now() - 12 * 60_000).toISOString(), location_id: l.id,
@@ -217,6 +265,8 @@ function tables(persona: HarnessPersona): Record<string, Row[] | Row> {
     quote_status_events: [{ quote_id: UNI, to_status: "accepted", changed_at: "2026-09-21T09:00:00Z", changed_by: "harness-ho" }],
     room_blocks: [],
     final_numbers: [UNI_FINAL],
+    itinerary_checks: [],
+    booking_forms: [],
     booking_requests: [],
     quote_itineraries: [],
     audit_log: audit(),
@@ -295,6 +345,10 @@ export function mockResponse(url: URL, method: string, headers: Headers, persona
   if (path === "/functions/v1/final-numbers") {   // final numbers (043)
     const out = finalNumbersFn(body ? JSON.parse(body) : {}) as { problems?: string[] };
     return json(out, { status: out.problems ? 400 : 200 });
+  }
+  if (path === "/functions/v1/b2b-confirmed") {   // GM check + booking form (044)
+    const out = b2bConfirmedFn(body ? JSON.parse(body) : {}) as { error?: string };
+    return json(out, { status: out.error ? 400 : 200 });
   }
   if (path.startsWith("/rest/v1/rpc/")) return json(null);
   if (path.startsWith("/rest/v1/")) {
